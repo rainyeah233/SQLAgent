@@ -18,7 +18,7 @@ async def check_mysql_version() -> str:
     """检查 MySQL 版本。"""
 
     version = await check_connection()
-    return f"MySQL 版本：{version}"
+    return f"MySQL 版本：{version}，支持 CTE（WITH）与窗口函数。"
 
 
 @tool
@@ -49,33 +49,33 @@ async def search_training_data(question: str) -> str:
         store = get_vector_store(embedding)
         ddls = await store.search(settings.vector_ddl_collection, question, top_k=3)
         docs = await store.search(settings.vector_doc_collection, question, top_k=3)
-        sqls = await store.search(settings.vector_sql_collection, question, top_k=3)
+        sqls = await store.search(settings.vector_sql_collection, question, top_k=2)
     except Exception as e:
-        return f"检索训练数据失败：{e}，请直接用 get_all_tables_info 的实时表结构继续。"
+        return f"训练数据检索暂不可用（{e}），请直接用 get_all_tables_info 的实时表结构继续。"
     finally:
         if store is not None:
             await store.close()  # VectorStore.close 已是 async，与 embedding.close 一样统一 await
         await embedding.close()
     sections = [
-        _format_hits("相关 DDL", ddls),
-        _format_hits("相关业务文档", docs),
-        _format_hits("相似问题-SQL 示例", sqls),
+        _format_hits("相关表结构（DDL）", ddls),
+        _format_hits("业务文档", docs),
+        _format_hits("相似 SQL 示例", sqls),
     ]
     text = "\n\n".join([section for section in sections if section])
     if not text:
-        return "没有检索到相关训练数据，请直接用 get_all_tables_info 的实时表结构继续。"
+        return "未检索到相关训练数据，请用实时表结构继续。"
     return text
 
 
 @tool
 async def execute_sql(sql: str) -> str:
-    """执行一条制度SQL查询，返回列名、行与是否截断"""
+    """执行一条只读 SQL 查询，返回列名、行与是否截断"""
     try:
         result = await run_query(sql)
     except SQLValidationError as e:
-        return f"SQL 校验失败：{e}。请修改SQL后重试。"
+        return f"SQL 校验失败：{e}。请修改 SQL 后重试。"
     except Exception as e:
-        return f"SQL 执行失败：{e}。请检查表名字段名后重试。"
+        return f"SQL 执行失败：{e}。请检查表名和字段名后重试。"
     payload = {
         "columns": result.columns,
         "rows": result.rows,
