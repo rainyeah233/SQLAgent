@@ -62,7 +62,7 @@ async def tools_node(state: AgentState) -> dict[str, Any]:
     last = state["messages"][-1]
     results: list[ToolMessage] = []
     queries = list(state.get("query_results", []))
-    for call in getattr(last, "tool_calls", []) or []:
+    for call in getattr(last, "tool_calls", []) or []:  # for call in last.tool_calls:
         name = call["name"]
         args = call.get("args", {})
         tool = TOOL_MAP.get(name)
@@ -95,9 +95,7 @@ def build_graph():
     builder.add_node("agent", agent_node)
     builder.add_node("tools", tools_node)
     builder.add_edge(START, "agent")
-    builder.add_conditional_edges(
-        "agent", route_after_agent, {"tools": "tools", END: END}
-    )
+    builder.add_conditional_edges("agent", route_after_agent, {"tools": "tools", END: END})
     builder.add_edge("tools", "agent")
     return builder.compile()
 
