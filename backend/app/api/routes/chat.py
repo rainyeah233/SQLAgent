@@ -1,11 +1,12 @@
-"""对话路由：POST /api/chat（非流式），负责参数校验与响应序列化。"""
+"""对话路由：POST /api/chat（非流式）与 POST /api/chat/stream（SSE 流式）。"""
 
 from typing import Any
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
+from sse_starlette.sse import EventSourceResponse
 
-from app.services.chat import chat as chat_service
+from app.services.chat import chat as chat_service, stream_chat
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -41,3 +42,12 @@ async def chat_endpoint(payload: ChatRequest) -> ChatResponse:
     含 question、queries（QueryData 列表）、answer。"""
     result = await chat_service(payload.question)
     return ChatResponse(**result)
+
+
+@router.post("/chat/stream")
+async def chat_stream_endpoint(payload: ChatRequest) -> EventSourceResponse:
+    """流式问答接口：校验请求体后，把服务层 SSE 事件生成器交给 EventSourceResponse。
+
+    Returns:
+    SSE 响应（text/event-stream）。"""
+    return EventSourceResponse(stream_chat(payload.question))

@@ -34,9 +34,7 @@ def validate_sql(sql: str, limit: int = 200) -> str:
         raise SQLValidationError("SQL 不能包含注释")
 
     try:
-        statements = [
-            stmt for stmt in sqlglot.parse(sql, read="mysql") if stmt is not None
-        ]
+        statements = [stmt for stmt in sqlglot.parse(sql, read="mysql") if stmt is not None]
     except ParseError as exc:
         raise SQLValidationError(f"SQL 语法错误：{exc}") from exc
 
