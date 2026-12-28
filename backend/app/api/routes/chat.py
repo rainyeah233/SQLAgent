@@ -12,9 +12,10 @@ router = APIRouter(prefix="/api", tags=["chat"])
 
 
 class ChatRequest(BaseModel):
-    """对话请求体：question 必填，长度 1~500；越界由 FastAPI 返回 422，不进服务层。"""
+    """对话请求体：question 必填 1~500 字符；session_id 可选，给了就续聊该会话，取值范围 1~64 字符。"""
 
     question: str = Field(min_length=1, max_length=500)
+    session_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class QueryData(BaseModel):
@@ -32,6 +33,7 @@ class ChatResponse(BaseModel):
     question: str
     queries: list[QueryData]
     answer: str
+    session_id: str
 
 
 @router.post("/chat", response_model=ChatResponse)
@@ -40,7 +42,7 @@ async def chat_endpoint(payload: ChatRequest) -> ChatResponse:
 
     Returns:
     含 question、queries（QueryData 列表）、answer。"""
-    result = await chat_service(payload.question)
+    result = await chat_service(payload.question, payload.session_id)
     return ChatResponse(**result)
 
 
@@ -50,4 +52,4 @@ async def chat_stream_endpoint(payload: ChatRequest) -> EventSourceResponse:
 
     Returns:
     SSE 响应（text/event-stream）。"""
-    return EventSourceResponse(stream_chat(payload.question))
+    return EventSourceResponse(stream_chat(payload.question, payload.session_id))
