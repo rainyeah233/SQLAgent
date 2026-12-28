@@ -7,6 +7,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 from langchain_core.messages import HumanMessage
 
@@ -207,6 +208,7 @@ async def _graph_events(
     graph: Any,
     initial: dict[str, Any],
     box: dict[str, Any],
+    session_id: str,
 ) -> AsyncIterator[dict[str, str]]:
     """跑状态图并用 astream 三路事件实时产出 token/step/data 的 SSE 事件。
 
@@ -217,7 +219,10 @@ async def _graph_events(
     try:
         async for mode, data in graph.astream(
             initial,
-            config={"recursion_limit": MAX_STEPS},
+            config={
+                "recursion_limit": MAX_STEPS,
+                "configurable": {"thread_id": session_id},
+            },
             stream_mode=["messages", "updates", "values"],
         ):
             if mode == "values":
@@ -246,16 +251,19 @@ async def _graph_events(
         raise
 
 
-async def stream_chat(question: str) -> AsyncIterator[dict[str, str]]:
+async def stream_chat(
+    question: str, session_id: str | None = None
+) -> AsyncIterator[dict[str, str]]:
     """流式问答入口：产出 token/step/data 事件，结束后按校验结果补 chart/answer/done，异常统一转 error。
 
     Returns:
     SSE 事件 dict 流（由路由层交给 EventSourceResponse）。"""
+    session_id = session_id or uuid4().hex
     graph = build_graph()
     initial = {"messages": [HumanMessage(content=question)], "query_results": []}
     box = {}
     try:
-        async for event in _graph_events(graph, initial, box):
+        async for event in _graph_events(graph, initial, box, session_id):
             yield event
         state = box.get("final_state", {})
         answer = _answer_text(state) if state.get("messages") else ""
@@ -264,7 +272,7 @@ async def stream_chat(question: str) -> AsyncIterator[dict[str, str]]:
             if config is not None and _chart_is_valid(config, state.get("query_results", [])):
                 yield _sse("chart", {"config": config})
             yield _sse("answer", {"content": answer})
-        yield _sse("done", {})
+        yield _sse("done", {"session_id": session_id})
     except Exception:
         logger.exception("stream_chat failed")  # 只写服务端日志，不返回给前端
         yield _sse("error", {"code": "chat_failed", "message": "对话生成失败，请稍后重试"})
@@ -301,14 +309,16 @@ def _export_queries(state: AgentState) -> list[dict[str, Any]]:
     return queries
 
 
-async def chat(question: str) -> dict[str, Any]:
-    """一次问答的服务入口：跑 Agent，返回问题、成功查询与分析文本。
+async def chat(question: str, session_id: str | None = None) -> dict[str, Any]:
+    """一次问答：带会话号跑 Agent，返回问题、成功查询、分析文本与会话号。
 
     Returns:
-    形状为 {"question": str, "queries": list[dict], "answer": str}。"""
-    state = await run_agent(question)
+    含 question、queries、answer、session_id。"""
+    session_id = session_id or uuid4().hex
+    state = await run_agent(question, session_id)
     return {
         "question": question,
         "queries": _export_queries(state),
         "answer": _answer_text(state),
+        "session_id": session_id,
     }
