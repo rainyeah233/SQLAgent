@@ -20,7 +20,7 @@ from app.agent.prompts import SYSTEM_PROMPT
 from app.agent.tools import TOOLS
 from app.config import get_settings
 
-MAX_STEPS = 12
+MAX_STEPS = 25
 LLM_TIMEOUT = 60
 
 TOOL_MAP: dict[str, BaseTool] = {tool.name: tool for tool in TOOLS}
@@ -60,7 +60,7 @@ async def agent_node(state: AgentState) -> dict[str, Any]:
 async def tools_node(state: AgentState) -> dict[str, Any]:
     """依次执行模型请求的工具，并记录每次 execute_sql。"""
     last = state["messages"][-1]
-    results: list[ToolMessage] = []
+    results = []
     queries = list(state.get("query_results", []))
     for call in getattr(last, "tool_calls", []) or []:  # for call in last.tool_calls:
         name = call["name"]
