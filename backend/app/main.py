@@ -3,12 +3,16 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.errors import register_error_handlers
 from app.api.routes.chat import router as chat_router
+from app.api.routes.schema import router as schema_router
+from app.api.routes.training import router as training_router
 from app.config import get_settings
 
 settings = get_settings()
 
 app = FastAPI(title="SQLAgent", version="0.1.0")
+register_error_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -29,3 +33,5 @@ async def health() -> dict[str, str]:
 
 
 app.include_router(chat_router)  # api/chat 生效
+app.include_router(training_router)  # api/training 生效
+app.include_router(schema_router)

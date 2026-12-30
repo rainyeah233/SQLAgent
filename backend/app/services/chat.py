@@ -12,6 +12,7 @@ from uuid import uuid4
 from langchain_core.messages import HumanMessage
 
 from app.agent.graph import MAX_STEPS, AgentState, build_graph, run_agent
+from app.errors import describe
 
 logger = logging.getLogger(__name__)
 
@@ -19,7 +20,7 @@ STEP_LABELS = {
     "check_mysql_version": "检查 MYSQL 版本",
     "get_all_tables_info": "获取所有表结构",
     "search_training_data": "检索训练数据",
-    "execute_sql": "执行只读SQL",
+    "execute_sql": "执行只读 SQL",
 }
 
 
@@ -273,9 +274,10 @@ async def stream_chat(
                 yield _sse("chart", {"config": config})
             yield _sse("answer", {"content": answer})
         yield _sse("done", {"session_id": session_id})
-    except Exception:
-        logger.exception("stream_chat failed")  # 只写服务端日志，不返回给前端
-        yield _sse("error", {"code": "chat_failed", "message": "对话生成失败，请稍后重试"})
+    except Exception as exc:
+        info = describe(exc)
+        logger.error("stream %s -> %s: %s", question[:100], info.code, exc)
+        yield _sse("error", info.body())
 
 
 def _answer_text(state: AgentState) -> str:
