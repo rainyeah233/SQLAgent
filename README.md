@@ -1,11 +1,11 @@
 # SQLAgent
 
-基于 **FastAPI + LangGraph + Milvus** 的 NL2SQL 智能问数系统：用自然语言提问，自动读取数据库表结构、检索业务知识、生成并校验 SQL、执行查询，返回数据表格、图表配置与分析结论。
+基于 **FastAPI + LangGraph** 的 NL2SQL 智能问数系统：用自然语言提问，自动读取数据库表结构、检索业务知识、生成并校验 SQL、执行查询，返回数据表格、图表配置与分析结论。向量库支持 ChromaDB（本地文件，零部署）与 Milvus（独立服务）双后端，通过 `.env` 的 `VECTOR_BACKEND` 切换。
 
 ## 特性
 
 - **自然语言查数**：自动生成 SQL，支持 MySQL 8 窗口函数、CTE 等语法
-- **RAG 增强**：DDL、业务文档、历史 SQL 示例三类训练数据存入 Milvus，提问时按语义召回
+- **RAG 增强**：DDL、业务文档、历史 SQL 示例三类训练数据存入向量库，提问时按语义召回
 - **只读安全**：SQL 语法校验、仅允许查询语句、自动限制返回行数、执行超时控制
 - **流式输出**：SSE 推送执行步骤、SQL、查询数据、图表配置与分析结论
 - **多轮对话**：基于 LangGraph Checkpointer 的会话记忆，前端会话侧栏可切换与续聊
@@ -21,7 +21,7 @@
 | 配置管理 | pydantic-settings |
 | Agent 编排 | LangChain 1.x + LangGraph 1.x |
 | 数据库 | MySQL 8（SQLAlchemy 2.0 async + aiomysql，只读） |
-| 向量库 | Milvus（pymilvus 2.6） |
+| 向量库 | ChromaDB 1.5（本地文件，默认）/ Milvus 2.6（独立服务），`.env` 的 `VECTOR_BACKEND` 切换 |
 | Embedding | OpenAI 兼容接口（硅基流动） |
 | 流式协议 | SSE（sse-starlette） |
 | 前端框架 | React 19 + TypeScript 5.9 + Vite 8 + React Router 7 |
@@ -37,10 +37,13 @@ SQLAgent/
 │   │   ├── config.py          # 配置管理（读取 .env）
 │   │   ├── api/routes/        # REST / SSE 路由
 │   │   ├── db/                # MySQL 异步连接、表结构读取、只读 SQL 执行
-│   │   ├── vector/            # Embedding 客户端、Milvus 向量存储
+│   │   ├── vector/            # Embedding 客户端、向量存储（Chroma / Milvus 双实现）
 │   │   ├── agent/             # Prompt、工具、LangGraph 状态图
 │   │   └── services/          # 业务服务层
-│   ├── scripts/               # 初始化脚本
+│   ├── scripts/               # 一次性准备脚本（建 MySQL 演示数据 / 建向量库 / 灌训练数据）
+│   ├── data/
+│   │   ├── training/          # 训练数据基线：docs.json（13 段）+ ddl.json（8 条）+ sql.json（15 条）
+│   │   └── chroma/            # Chroma 本地持久化目录（后端为 chroma 时自动生成）
 │   ├── tests/                 # 测试
 │   ├── .env.example
 │   └── requirements.txt
@@ -65,7 +68,9 @@ SQLAgent/
 - Python 3.11+
 - Node.js 20.19+ 或 22.12+（Vite 8 的最低要求），仅前端需要
 - MySQL 8（提供业务数据，建议只读账号）
-- Milvus 2.4+（默认 `http://localhost:19530`）
+- 向量库二选一：
+  - **ChromaDB**：不需要额外装服务，pip 装完即用，数据落 `backend/data/chroma/`
+  - **Milvus 2.4+**：需要自己起一个服务（默认 `http://localhost:19530`）
 - 一个 OpenAI 兼容的 LLM 接口与 Embedding 接口
 
 ### 2. 安装后端依赖
@@ -79,10 +84,67 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# 编辑 .env，填写 LLM / Embedding / Milvus / MySQL 连接信息
+# 编辑 .env，填写 LLM / Embedding / 向量库 / MySQL 连接信息
 ```
 
-### 4. 启动后端
+`.env` 里决定用哪个向量库，两种后端接口完全一致，换后端不用改业务代码：
+
+| 变量 | 取值 | 说明 |
+|---|---|---|
+| `VECTOR_BACKEND` | `chroma`（示例默认）/ `milvus` | 选 ChromaDB 还是 Milvus |
+| `CHROMA_PERSIST_DIR` | `data/chroma` | Chroma 数据落盘目录，相对 `backend/` |
+| `MILVUS_URI` | `http://localhost:19530` | 选 milvus 时才生效 |
+
+### 4. 准备数据
+
+系统有两份数据，来源不同、用途不同，都要准备好才能正常问数。
+
+#### 4.1 MySQL 业务库（Agent 真正查询的库）
+
+应用对这个库**只读，不建表、不写数据**。8 张演示表由一次性脚本生成：
+
+```bash
+cd backend
+python scripts/init_demo_data.py
+```
+
+脚本连 `.env` 里的 MySQL（`MYSQL_*`），按外键逆序删掉同名表、按 `scripts/training_corpus.py` 里的建表语句重建，再灌入固定随机种子（20241221）生成的模拟数据，最后打印各表行数核对：
+
+| 表 | 行数 |
+|---|---|
+| `dim_product` | 800 |
+| `dim_location` | 7 |
+| `dim_calendar` | 366 |
+| `fact_sales_electronics` | 55,231 |
+| `dim_clothing_product` | 2,000 |
+| `dim_clothing_customer` | 5,000 |
+| `dim_clothing_calendar` | 366 |
+| `fact_sales_clothing` | 20,000 |
+
+⚠️ 脚本会 DROP 这 8 张同名表重建，库里若有其它同名表的数据会丢失；加 `--yes` 可跳过交互确认（重建演示库时用）：
+
+```bash
+python scripts/init_demo_data.py --yes
+```
+
+#### 4.2 向量库（RAG 训练数据）
+
+Agent 检索业务知识和历史 SQL 靠它。训练数据基线在 `backend/data/training/*.json`（13 段业务文档 + 8 条建表语句 + 15 条「问题 + SQL」），灌进向量库：
+
+```bash
+cd backend
+python scripts/seed_training.py
+```
+
+脚本按内容哈希做幂等写入，重复跑不会产生重复数据，每次打印各集合条数。
+
+如果用 Milvus，先建库建集合（Chroma 不需要，集合自动创建）：
+
+```bash
+python scripts/init_db.py
+```
+
+### 5. 启动后端
 
 ```bash
 uvicorn app.main:app --reload --port 8001
@@ -96,14 +158,14 @@ curl http://127.0.0.1:8001/health
 
 接口文档：`http://127.0.0.1:8001/docs`
 
-### 5. 安装前端依赖
+### 6. 安装前端依赖
 
 ```bash
 cd frontend
 npm install
 ```
 
-### 6. 启动前端
+### 7. 启动前端
 
 ```bash
 npm run dev
@@ -119,7 +181,7 @@ npm run preview   # 本地预览生产构建
 npm run lint      # ESLint 检查
 ```
 
-### 7. 前端环境变量（可选）
+### 8. 前端环境变量（可选）
 
 放在 `frontend/.env.local`，两个变量都有默认值，不配也能跑：
 
@@ -142,4 +204,5 @@ npm run lint      # ESLint 检查
 
 - 后端：Agent 主链路、流式对话、多轮会话、训练数据与表结构接口、统一异常处理已完成
 - 前端：对话页、训练数据页、表结构页已实现，SSE 流式渲染、图表、Markdown、会话侧栏、流式调试面板可用
+- 数据：MySQL 演示数据与向量库训练数据各有一次性脚本，环境可从零重建
 - 待办：后端 lifespan 补 `close_engine()` 释放连接、会话存档换持久化 Checkpointer、容器化与部署脚本
