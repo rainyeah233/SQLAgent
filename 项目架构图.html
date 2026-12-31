@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SQLAgent 智能问数系统架构</title>
+<style>
+:root{
+  --bg:#0f1115; --panel:#161a21; --panel2:#1c212a; --line:#2a313c;
+  --fg:#e6e9ef; --fg2:#9aa4b2; --accent:#5b9cff; --accent-soft:#1e2c47;
+  --ok:#3fb950; --warn:#d29922; --shadow:0 6px 24px rgba(0,0,0,.35);
+}
+html[data-theme="light"]{
+  --bg:#f4f6f9; --panel:#ffffff; --panel2:#f7f9fc; --line:#e3e8ef;
+  --fg:#1b2330; --fg2:#6b7684; --accent:#2563eb; --accent-soft:#e8f0ff;
+  --shadow:0 4px 18px rgba(20,30,50,.10);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  font-size:14px;overflow:hidden}
+.top{display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--panel);
+  border-bottom:1px solid var(--line);flex-wrap:wrap}
+.brand{font-weight:600;font-size:15px;letter-spacing:.2px}
+.brand small{display:block;font-weight:400;font-size:11px;color:var(--fg2);margin-top:1px}
+.spacer{flex:1}
+button,.sel,input[type=search]{background:var(--panel2);color:var(--fg);
+  border:1px solid var(--line);border-radius:7px;padding:6px 10px;font-size:13px;
+  font-family:inherit;cursor:pointer;transition:.15s}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button:active{transform:translateY(1px)}
+button.on{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+input[type=search]{cursor:text;min-width:150px}
+.sel{padding:6px 8px}
+.main{display:flex;height:calc(100vh - 56px)}
+#viewport{flex:1;overflow:hidden;position:relative;
+  background:var(--bg);background-image:radial-gradient(circle at 1px 1px,var(--line) 1px,transparent 0);
+  background-size:22px 22px;cursor:grab}
+#viewport.drag{cursor:grabbing}
+#stage{position:absolute;transform-origin:0 0;will-change:transform}
+#stage svg{display:block;max-width:none;box-shadow:var(--shadow);border-radius:10px}
+.side{width:288px;background:var(--panel);border-left:1px solid var(--line);
+  padding:14px;overflow:auto}
+.side h3{margin:0 0 8px;font-size:12px;letter-spacing:1px;color:var(--fg2);font-weight:600}
+.card{background:var(--panel2);border:1px solid var(--line);border-radius:9px;
+  padding:11px 12px;margin-bottom:12px}
+.card .t{font-weight:600;margin-bottom:5px;font-size:14px}
+.card .d{color:var(--fg2);font-size:12.5px;line-height:1.65;white-space:pre-wrap}
+.kv{display:flex;justify-content:space-between;font-size:12.5px;padding:3px 0;color:var(--fg2)}
+.kv b{color:var(--fg);font-weight:500}
+.hint{color:var(--fg2);font-size:12px;line-height:1.8}
+.hint kbd{background:var(--panel2);border:1px solid var(--line);border-bottom-width:2px;
+  border-radius:4px;padding:1px 5px;font-size:11px;font-family:inherit}
+.tag{display:inline-block;background:var(--accent-soft);color:var(--accent);
+  border-radius:5px;padding:1px 7px;font-size:11px;margin:0 4px 4px 0}
+.empty{color:var(--fg2);font-size:12.5px;line-height:1.7}
+#zoom{position:absolute;left:14px;bottom:14px;background:var(--panel);
+  border:1px solid var(--line);border-radius:8px;padding:3px;display:flex;gap:2px}
+#zoom button{border:none;background:transparent;padding:4px 9px}
+.bd-svg.dim .bd-node,.bd-svg.dim .bd-edge{opacity:.16;transition:opacity .18s}
+.bd-svg.dim .bd-node.hl,.bd-svg.dim .bd-edge.hl{opacity:1}
+.bd-node{cursor:pointer}
+.bd-node.hl>g>rect,.bd-node.hl>g>polygon,.bd-node.hl>g>path,.bd-node.hl>g>circle{
+  filter:drop-shadow(0 0 0 var(--accent))}
+.bd-edge.hl .bd-edge-line{stroke-width:2.6}
+.bd-node.found>g>rect,.bd-node.found>g>polygon{stroke:var(--accent);stroke-width:2.4}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;
+  padding:8px 16px;font-size:13px;box-shadow:var(--shadow);opacity:0;
+  transition:.2s;pointer-events:none}
+.toast.show{opacity:1}
+</style>
+</head>
+<body data-base="dark">
+<div class="top">
+  <div class="brand">SQLAgent 智能问数系统架构<small>前端 → 接口 → Agent → 数据 四层，SSE 流式 + 向量检索双链路</small></div>
+  <div class="spacer"></div>
+  <input type="search" id="q" placeholder="搜索节点…">
+  <select class="sel" id="views"></select>
+  <button id="btn-reach" title="选中节点后查看上下游">可达</button>
+  <button id="btn-route" title="依次选两个节点，追溯路径">路由</button>
+  <button id="btn-clear">清除</button>
+  <button id="btn-theme">主题</button>
+  <button id="btn-svg">SVG</button>
+  <button id="btn-png">PNG</button>
+  <button id="btn-card">分享卡</button>
+</div>
+<div class="main">
+  <div id="viewport">
+    <div id="stage"><svg id="bd-svg" class="bd-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 1201" width="820" height="1201" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" role="img" aria-label="SQLAgent 智能问数系统架构"><defs><marker id="bd-a0" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M2 1.5 L8.5 5 L2 8.5" fill="none" stroke="#6B6142" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="bd-a1" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M2 1.5 L8.5 5 L2 8.5" fill="none" stroke="#D4AF6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker><marker id="bd-a2" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M2 1.5 L8.5 5 L2 8.5" fill="none" stroke="#87A78F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs><rect x="88" y="70.0" width="708.1" height="125.5" rx="10" fill="#101011" stroke="#232320" stroke-width="1"/><text x="14" y="136.9" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="12" fill="#8A8064">客户端</text><rect x="88" y="269.5" width="708.1" height="291.0" rx="10" fill="#101011" stroke="#232320" stroke-width="1"/><text x="14" y="419.2" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="12" fill="#8A8064">接口层</text><rect x="88" y="634.5" width="708.1" height="291.0" rx="10" fill="#101011" stroke="#232320" stroke-width="1"/><text x="14" y="784.2" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="12" fill="#8A8064">智能体层</text><rect x="88" y="999.5" width="708.1" height="131.5" rx="10" fill="#101011" stroke="#232320" stroke-width="1"/><text x="14" y="1069.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="12" fill="#8A8064">数据层</text><g class="bd-edges"><g class="bd-edge" data-id="fe-api-2" data-source="fe" data-target="api"><path class="bd-edge-hit" d="M458.1,169.5 L458.1,295.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M458.1,169.5 L458.1,295.5" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="422.3" y="223.0" width="71.6" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="458.1" y="236.5" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">HTTP / SSE</text></g><g class="bd-edge" data-id="api-svc-chat-2" data-source="api" data-target="svc-chat"><path class="bd-edge-hit" d="M449.1,369.0 L449.1,396.6 L346.1,396.6 L346.1,461.0" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M449.1,369.0 L449.1,396.6 L346.1,396.6 L346.1,461.0" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="370.6" y="387.1" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="397.6" y="400.6" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">转发提问</text></g><g class="bd-edge" data-id="api-svc-train-2" data-source="api" data-target="svc-train"><path class="bd-edge-hit" d="M467.1,369.0 L467.1,396.6 L570.1,396.6 L570.1,461.0" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M467.1,369.0 L467.1,396.6 L570.1,396.6 L570.1,461.0" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="491.6" y="387.1" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="518.6" y="400.6" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">转发管理</text></g><g class="bd-edge" data-id="svc-chat-graph-2" data-source="svc-chat" data-target="graph"><path class="bd-edge-hit" d="M346.1,534.5 L346.1,572.3 L458.1,572.3 L458.1,660.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M346.1,534.5 L346.1,572.3 L458.1,572.3 L458.1,660.5" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="375.1" y="562.8" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="402.1" y="576.3" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">驱动问答</text></g><g class="bd-edge" data-id="graph-tools-2" data-source="graph" data-target="tools"><path class="bd-edge-hit" d="M467.1,734.0 L467.1,761.6 L570.1,761.6 L570.1,826.0" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M467.1,734.0 L467.1,761.6 L570.1,761.6 L570.1,826.0" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="491.6" y="752.1" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="518.6" y="765.6" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">调用工具</text></g><g class="bd-edge" data-id="graph-llm-2" data-source="graph" data-target="llm"><path class="bd-edge-hit" d="M449.1,734.0 L449.1,761.6 L326.6,761.6 L326.6,826.0" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M449.1,734.0 L449.1,761.6 L326.6,761.6 L326.6,826.0" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="360.9" y="752.1" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="387.9" y="765.6" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">推理决策</text></g><g class="bd-edge" data-id="tools-mysql-2" data-source="tools" data-target="mysql"><path class="bd-edge-hit" d="M570.1,899.5 L570.1,965.0 L452.0,965.0 L452.0,1025.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M570.1,899.5 L570.1,965.0 L452.0,965.0 L452.0,1025.5" fill="none" stroke="#D4AF6A" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="2 4" marker-end="url(#bd-a1)"/><rect class="bd-edge-label-bg" x="484.1" y="955.5" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="511.1" y="969.0" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">只读查询</text></g><g class="bd-edge" data-id="tools-vector-2" data-source="tools" data-target="vector"><path class="bd-edge-hit" d="M588.1,899.5 L588.1,937.3 L673.0,937.3 L673.0,1025.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M588.1,899.5 L588.1,937.3 L673.0,937.3 L673.0,1025.5" fill="none" stroke="#D4AF6A" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="2 4" marker-end="url(#bd-a1)"/><rect class="bd-edge-label-bg" x="603.5" y="927.8" width="54.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="630.5" y="941.3" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">语义召回</text></g><g class="bd-edge" data-id="tools-embed-2" data-source="tools" data-target="embed"><path class="bd-edge-hit" d="M552.1,899.5 L552.1,937.3 L228.0,937.3 L228.0,1025.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M552.1,899.5 L552.1,937.3 L228.0,937.3 L228.0,1025.5" fill="none" stroke="#6B6142" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a0)"/><rect class="bd-edge-label-bg" x="357.6" y="927.8" width="65.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="390.1" y="941.3" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">问题向量化</text></g><g class="bd-edge" data-id="svc-train-vector-2" data-source="svc-train" data-target="vector"><path class="bd-edge-hit" d="M570.1,534.5 L570.1,587.4 L699.5,587.4 L699.5,972.6 L691.0,972.6 L691.0,1025.5" fill="none" stroke="transparent" stroke-width="14"/><path class="bd-edge-line" d="M570.1,534.5 L570.1,587.4 L699.5,587.4 L699.5,972.6 L691.0,972.6 L691.0,1025.5" fill="none" stroke="#87A78F" stroke-width="1.40" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#bd-a2)"/><rect class="bd-edge-label-bg" x="678.0" y="770.5" width="43.0" height="19.0" rx="4" fill="#0A0A0B" opacity="0.94"/><text class="bd-edge-label" x="699.5" y="784.0" text-anchor="middle" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">增删查</text></g></g><g class="bd-nodes"><g class="bd-node" data-id="fe"><rect x="362.1" y="96.0" width="192.0" height="73.5" rx="10.0" fill="#171719" stroke="#8A7A50" stroke-width="1.1"/><g transform="translate(377.1,121.8) scale(0.917)" fill="none" stroke="#D4AF6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v14H3z M3 8h18 M6.5 6h.01 M9 6h.01"/></g><text x="408.1" y="120.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#F5EEDC">前端应用</text><text x="408.1" y="135.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#F5EEDC">React 19 + Vite 8</text><text x="408.1" y="152.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">对话 · 训练数据 · 表结构</text></g><g class="bd-node" data-id="api"><rect x="367.6" y="295.5" width="181.0" height="73.5" rx="10.0" fill="#131618" stroke="#5E6E62" stroke-width="1.1"/><g transform="translate(382.6,321.2) scale(0.917)" fill="none" stroke="#87A78F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v6H3z M3 13h18v6H3z M7 8h.01 M7 16h.01"/></g><text x="413.6" y="319.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#E4EFE6">FastAPI 应用</text><text x="413.6" y="335.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#E4EFE6">Uvicorn</text><text x="413.6" y="352.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">路由 · 跨域 · 异常处理</text></g><g class="bd-node" data-id="svc-chat"><rect x="262.1" y="461.0" width="168.0" height="73.5" rx="10.0" fill="#131618" stroke="#5E6E62" stroke-width="1.1"/><g transform="translate(277.4,486.8) scale(0.917)" fill="none" stroke="#87A78F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v6H3z M3 13h18v6H3z M7 8h.01 M7 16h.01"/></g><text x="308.4" y="485.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#E4EFE6">对话服务</text><text x="308.4" y="500.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#E4EFE6">SSE 流式</text><text x="308.4" y="517.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">事件编排 · 图表校验</text></g><g class="bd-node" data-id="svc-train"><rect x="486.1" y="461.0" width="168.0" height="73.5" rx="10.0" fill="#131618" stroke="#5E6E62" stroke-width="1.1"/><g transform="translate(515.6,486.8) scale(0.917)" fill="none" stroke="#87A78F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16v10H4z M4 11h16 M8 15h.01"/></g><text x="546.6" y="485.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#E4EFE6">训练数据服务</text><text x="546.6" y="500.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#E4EFE6">增删查</text><text x="546.6" y="517.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">向量库读写</text></g><g class="bd-node" data-id="graph"><polygon points="392.1,660.5 524.1,660.5 542.1,697.2 524.1,734.0 392.1,734.0 374.1,697.2" fill="#11191C" stroke="#4A7A82" stroke-width="1.1" stroke-linejoin="round"/><g transform="translate(389.1,686.2) scale(0.917)" fill="none" stroke="#6FA8B2" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12v9H6z M9 5v3 M15 5v3 M9.5 12h.01 M14.5 12h.01 M10 14.5h4 M12 3v2 M4 11v4 M20 11v4"/></g><text x="420.1" y="684.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#DCEEF0">Agent 状态图</text><text x="420.1" y="700.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#DCEEF0">LangGraph</text><text x="420.1" y="717.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">agent ⇄ tools 循环</text></g><g class="bd-node" data-id="tools"><rect x="466.6" y="826.0" width="206.9" height="73.5" rx="10.0" fill="#141416" stroke="#4A4230" stroke-width="1.1"/><g transform="translate(481.6,851.8) scale(0.917)" fill="none" stroke="#D4AF6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z M12 3l1.2 2.2 2.4-.6 1 2.3 2.3 1-.6 2.4L20 12l-1.7 1.7.6 2.4-2.3 1-1 2.3-2.4-.6L12 21l-1.2-2.2-2.4.6-1-2.3-2.3-1 .6-2.4L4 12l1.7-1.7-.6-2.4 2.3-1 1-2.3 2.4.6z"/></g><text x="512.6" y="850.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#F5EEDC">工具集</text><text x="512.6" y="865.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#F5EEDC">4 个工具</text><text x="512.6" y="882.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">版本 · 表结构 · 检索 · SQL</text></g><g class="bd-node" data-id="llm"><rect x="242.6" y="826.0" width="168.0" height="73.5" rx="10.0" fill="#171522" stroke="#6E5E9E" stroke-width="1.1"/><rect x="247.1" y="830.5" width="159.0" height="64.5" rx="7.0" fill="none" stroke="#6E5E9E" stroke-width="1.1" opacity="0.7"/><g transform="translate(257.9,851.8) scale(0.917)" fill="none" stroke="#10A37F" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 0 0-5.6 1.5A3 3 0 0 0 6 12a3 3 0 0 0 1.6 4.6A3 3 0 0 0 12 19z M12 5a3 3 0 0 1 5.6 1.5A3 3 0 0 1 18 12a3 3 0 0 1-1.6 4.6A3 3 0 0 1 12 19z"/></g><text x="288.9" y="850.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#ECE6FA">大模型服务</text><text x="288.9" y="865.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#ECE6FA">OpenAI 兼容</text><text x="288.9" y="882.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">推理 · 工具调用决策</text></g><g class="bd-node" data-id="mysql"><path d="M368.0,1036.5 V1094.0 A84.0,11.0 0 0 0 536.0,1094.0 V1036.5 Z" fill="#191512" stroke="#8A6A3A" stroke-width="1.1"/><ellipse cx="452.0" cy="1036.5" rx="84.0" ry="11.0" fill="#191512" stroke="#8A6A3A" stroke-width="1.1"/><g transform="translate(388.1,1054.2) scale(0.917)" fill="none" stroke="#4479A1" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8c2-3 6-4 9-3s5 4 3 6-6 3-9 2 M6 14c1 3 4 5 7 5"/></g><text x="419.1" y="1052.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#F5E6CC">MySQL 业务库</text><text x="419.1" y="1068.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#F5E6CC">MySQL 8</text><text x="419.1" y="1085.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">8 张演示表 · 只读</text></g><g class="bd-node" data-id="vector"><path d="M592.0,1036.5 V1094.0 A90.0,11.0 0 0 0 772.1,1094.0 V1036.5 Z" fill="#111A18" stroke="#4A7A6E" stroke-width="1.1"/><ellipse cx="682.0" cy="1036.5" rx="90.0" ry="11.0" fill="#111A18" stroke="#4A7A6E" stroke-width="1.1"/><ellipse cx="682.0" cy="1094.0" rx="64.8" ry="7.9" fill="none" stroke="#4A7A6E" stroke-width="1.1" stroke-dasharray="3 3" opacity="0.75"/><g transform="translate(607.0,1054.2) scale(0.917)" fill="none" stroke="#6FA897" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 5v8l-8 5-8-5V8z M12 12l8-4 M12 12v8 M12 12L4 8"/></g><text x="638.0" y="1052.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#DCEEE8">向量库</text><text x="638.0" y="1068.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#DCEEE8">Chroma / Milvus</text><text x="638.0" y="1085.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">DDL · 文档 · SQL 示例</text></g><g class="bd-node" data-id="embed"><rect x="144.0" y="1025.5" width="168.0" height="73.5" rx="10.0" fill="#131315" stroke="#4A4A50" stroke-width="1.1" stroke-dasharray="7 4"/><g transform="translate(163.1,1051.2) scale(0.917)" fill="none" stroke="#8A8A92" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l3 6 6 1-4.5 4.2L17.5 21 12 18l-5.5 3 1-6.8L3 10l6-1z"/></g><text x="194.1" y="1049.5" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="13" font-weight="500" fill="#DCDCE0">Embedding 服务</text><text x="194.1" y="1065.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#DCDCE0">bge-m3</text><text x="194.1" y="1082.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" font-weight="400" fill="#9A8F76">问题向量化</text></g></g><g class="bd-legend"><rect x="24.0" y="1169.0" width="14" height="12" rx="3" fill="#11191C" stroke="#4A7A82" stroke-width="1"/><text x="47.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">智能体</text><rect x="105.0" y="1169.0" width="14" height="12" rx="3" fill="#131618" stroke="#5E6E62" stroke-width="1"/><text x="128.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">服务</text><rect x="175.0" y="1169.0" width="14" height="12" rx="3" fill="#191512" stroke="#8A6A3A" stroke-width="1"/><text x="198.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">数据库</text><rect x="256.0" y="1169.0" width="14" height="12" rx="3" fill="#131315" stroke="#4A4A50" stroke-width="1"/><text x="279.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">外部</text><rect x="326.0" y="1169.0" width="14" height="12" rx="3" fill="#171719" stroke="#8A7A50" stroke-width="1"/><text x="349.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">前端</text><rect x="396.0" y="1169.0" width="14" height="12" rx="3" fill="#171522" stroke="#6E5E9E" stroke-width="1"/><text x="419.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">大模型</text><rect x="477.0" y="1169.0" width="14" height="12" rx="3" fill="#141416" stroke="#4A4230" stroke-width="1"/><text x="500.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">处理</text><rect x="547.0" y="1169.0" width="14" height="12" rx="3" fill="#111A18" stroke="#4A7A6E" stroke-width="1"/><text x="570.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">向量库</text><line x1="628.0" y1="1175.0" x2="646.0" y2="1175.0" stroke="#D4AF6A" stroke-width="1.6" stroke-dasharray="2 4"/><text x="651.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">读取</text><line x1="698.0" y1="1175.0" x2="716.0" y2="1175.0" stroke="#87A78F" stroke-width="1.6"/><text x="721.0" y="1179.0" font-family="'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Source Han Sans SC','Noto Sans CJK SC','Helvetica Neue',Arial,sans-serif" font-size="11" fill="#A99B72">写入</text></g></svg></div>
+    <div id="zoom">
+      <button id="zo">−</button><button id="zr">重置</button><button id="zi">+</button>
+    </div>
+  </div>
+  <aside class="side">
+    <div id="detail">
+      <h3>节点详情</h3>
+      <div class="empty">点击图中任意节点查看信息；<br>点「可达」看上下游；<br>点「路由」后依次选两个节点追溯路径。</div>
+    </div>
+    <h3>图纸信息</h3>
+    <div class="card">
+      <div class="kv"><span>图型</span><b>architecture</b></div>
+      <div class="kv"><span>风格</span><b>midnight-gold</b></div>
+      <div class="kv"><span>节点 / 连线</span><b>10 / 10</b></div>
+    </div>
+    <h3>快捷键</h3>
+    <div class="hint">
+      <kbd>/</kbd> 搜索　<kbd>R</kbd> 路由　<kbd>F</kbd> 可达<br>
+      <kbd>Esc</kbd> 清除　<kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd> 缩放<br>
+      拖拽平移，滚轮缩放
+    </div>
+  </aside>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+(function(){
+  var DATA = {"nodes": [{"id": "fe", "label": "前端应用", "type": "frontend", "desc": "对话 · 训练数据 · 表结构", "tech": "React 19 + Vite 8"}, {"id": "api", "label": "FastAPI 应用", "type": "backend", "desc": "路由 · 跨域 · 异常处理", "tech": "Uvicorn"}, {"id": "svc-chat", "label": "对话服务", "type": "backend", "desc": "事件编排 · 图表校验", "tech": "SSE 流式"}, {"id": "svc-train", "label": "训练数据服务", "type": "backend", "desc": "向量库读写", "tech": "增删查"}, {"id": "graph", "label": "Agent 状态图", "type": "agent", "desc": "agent ⇄ tools 循环", "tech": "LangGraph"}, {"id": "tools", "label": "工具集", "type": "process", "desc": "版本 · 表结构 · 检索 · SQL", "tech": "4 个工具"}, {"id": "llm", "label": "大模型服务", "type": "llm", "desc": "推理 · 工具调用决策", "tech": "OpenAI 兼容"}, {"id": "mysql", "label": "MySQL 业务库", "type": "database", "desc": "8 张演示表 · 只读", "tech": "MySQL 8"}, {"id": "vector", "label": "向量库", "type": "vector", "desc": "DDL · 文档 · SQL 示例", "tech": "Chroma / Milvus"}, {"id": "embed", "label": "Embedding 服务", "type": "external", "desc": "问题向量化", "tech": "bge-m3"}], "edges": [{"id": "fe-api-2", "source": "fe", "target": "api", "label": "HTTP / SSE", "kind": "sync"}, {"id": "api-svc-chat-2", "source": "api", "target": "svc-chat", "label": "转发提问", "kind": "sync"}, {"id": "api-svc-train-2", "source": "api", "target": "svc-train", "label": "转发管理", "kind": "sync"}, {"id": "svc-chat-graph-2", "source": "svc-chat", "target": "graph", "label": "驱动问答", "kind": "sync"}, {"id": "graph-tools-2", "source": "graph", "target": "tools", "label": "调用工具", "kind": "sync"}, {"id": "graph-llm-2", "source": "graph", "target": "llm", "label": "推理决策", "kind": "sync"}, {"id": "tools-mysql-2", "source": "tools", "target": "mysql", "label": "只读查询", "kind": "read"}, {"id": "tools-vector-2", "source": "tools", "target": "vector", "label": "语义召回", "kind": "read"}, {"id": "tools-embed-2", "source": "tools", "target": "embed", "label": "问题向量化", "kind": "sync"}, {"id": "svc-train-vector-2", "source": "svc-train", "target": "vector", "label": "增删查", "kind": "write"}], "views": []};
+  var svg = document.getElementById('bd-svg');
+  var stage = document.getElementById('stage');
+  var vp = document.getElementById('viewport');
+  var CW = 820, CH = 1201;
+  var scale = 1, tx = 0, ty = 0, selected = null, routeStart = null, mode = null;
+
+  /* ---------- 主题 ---------- */
+  function setTheme(t){
+    document.documentElement.setAttribute('data-theme', t);
+    try{ localStorage.setItem('bd-theme', t); }catch(e){}
+  }
+  (function(){
+    var saved=null; try{ saved = localStorage.getItem('bd-theme'); }catch(e){}
+    setTheme(saved || (document.body.dataset.base === 'dark' ? 'dark' : 'light'));
+  })();
+  document.getElementById('btn-theme').onclick = function(){
+    setTheme(document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+  };
+
+  /* ---------- 缩放平移 ---------- */
+  function apply(){ stage.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')'; }
+  function fit(){
+    var pad = 32;
+    var w = vp.clientWidth - pad*2, h = vp.clientHeight - pad*2;
+    scale = Math.min(w/CW, h/CH, 1.6);
+    if(scale > 1) scale = 1;
+    scale = Math.max(scale, 0.18);
+    tx = (vp.clientWidth - CW*scale)/2;
+    ty = (vp.clientHeight - CH*scale)/2;
+    apply();
+  }
+  function zoomAt(cx, cy, factor){
+    var ns = Math.min(3.2, Math.max(0.15, scale*factor));
+    tx = cx - (cx - tx) * (ns/scale);
+    ty = cy - (cy - ty) * (ns/scale);
+    scale = ns; apply();
+  }
+  vp.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var r = vp.getBoundingClientRect();
+    zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.12 : 1/1.12);
+  }, {passive:false});
+  var dragging=false, sx=0, sy=0;
+  vp.addEventListener('mousedown', function(e){
+    if(e.target.closest('.bd-node')) return;
+    dragging=true; sx=e.clientX-tx; sy=e.clientY-ty; vp.classList.add('drag');
+  });
+  window.addEventListener('mousemove', function(e){
+    if(!dragging) return; tx=e.clientX-sx; ty=e.clientY-sy; apply();
+  });
+  window.addEventListener('mouseup', function(){ dragging=false; vp.classList.remove('drag'); });
+  document.getElementById('zi').onclick=function(){ zoomAt(vp.clientWidth/2, vp.clientHeight/2, 1.2); };
+  document.getElementById('zo').onclick=function(){ zoomAt(vp.clientWidth/2, vp.clientHeight/2, 1/1.2); };
+  document.getElementById('zr').onclick=fit;
+  window.addEventListener('resize', fit);
+  fit();
+
+  /* ---------- 图数据索引 ---------- */
+  var byId = {}, out = {}, inn = {};
+  DATA.nodes.forEach(function(n){ byId[n.id]=n; out[n.id]=[]; inn[n.id]=[]; });
+  DATA.edges.forEach(function(e){
+    if(out[e.source] && inn[e.target]){ out[e.source].push(e.target); inn[e.target].push(e.source); }
+  });
+  function nodeEl(id){ return svg.querySelector('.bd-node[data-id="'+cssEsc(id)+'"]'); }
+  function edgeEls(s,t){
+    var r=[];
+    DATA.edges.forEach(function(e){
+      if((!s||e.source===s)&&(!t||e.target===t)){
+        var el=svg.querySelector('.bd-edge[data-id="'+cssEsc(e.id)+'"]'); if(el) r.push(el);
+      }
+    });
+    return r;
+  }
+  function cssEsc(v){ return String(v).replace(/["\\]/g,'\\$&'); }
+
+  function clearHL(){
+    svg.classList.remove('dim');
+    Array.prototype.forEach.call(svg.querySelectorAll('.hl'), function(el){ el.classList.remove('hl'); });
+    Array.prototype.forEach.call(svg.querySelectorAll('.found'), function(el){ el.classList.remove('found'); });
+  }
+  function hlNodes(ids){
+    ids.forEach(function(id){ var el=nodeEl(id); if(el) el.classList.add('hl'); });
+  }
+  function hlEdgePair(ids){
+    ids.forEach(function(id){
+      var el=svg.querySelector('.bd-edge[data-id="'+cssEsc(id)+'"]'); if(el) el.classList.add('hl');
+    });
+  }
+  function dim(on){ if(on) svg.classList.add('dim'); else svg.classList.remove('dim'); }
+
+  /* ---------- 可达性（忠实：只复用图中已有节点与关系） ---------- */
+  function reach(start, dir){
+    var seen={}, stack=[start], order=[];
+    var adj = dir==='down' ? out : inn;
+    while(stack.length){
+      var cur=stack.pop();
+      (adj[cur]||[]).forEach(function(nx){
+        if(!seen[nx]){ seen[nx]=true; order.push(nx); stack.push(nx); }
+      });
+    }
+    return order;
+  }
+
+  /* ---------- 路由探测（BFS，只走图中真实存在的关系） ---------- */
+  function findRoute(a,b){
+    var prev={}, q=[a], seen={}; seen[a]=true;
+    while(q.length){
+      var cur=q.shift();
+      if(cur===b){
+        var path=[cur], edges=[];
+        while(prev[cur]){ edges.unshift(prev[cur].e); cur=prev[cur].n; path.unshift(cur); }
+        return {path:path, edges:edges};
+      }
+      (out[cur]||[]).forEach(function(nx){
+        if(seen[nx]) return; seen[nx]=true;
+        var e=(DATA.edges.filter(function(x){return x.source===cur&&x.target===nx;})[0]||{}).id;
+        prev[nx]={n:cur,e:e}; q.push(nx);
+      });
+    }
+    return null;
+  }
+
+  /* ---------- 详情面板 ---------- */
+  function showDetail(n, extra){
+    var box=document.getElementById('detail');
+    if(!n){ box.innerHTML='<h3>节点详情</h3><div class="empty">点击图中任意节点查看信息。</div>'; return; }
+    var h='<h3>节点详情</h3><div class="card"><div class="t">'+esc(n.label)+'</div>';
+    if(n.desc) h+='<div class="d">'+esc(n.desc)+'</div>';
+    if(n.tech) h+='<div class="d" style="margin-top:6px">技术栈：'+esc(n.tech)+'</div>';
+    h+='<div style="margin-top:8px"><span class="tag">'+esc(n.type)+'</span></div></div>';
+    if(extra) h+=extra;
+    box.innerHTML=h;
+  }
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
+
+  /* ---------- 交互 ---------- */
+  svg.addEventListener('click', function(e){
+    var g = e.target.closest('.bd-node');
+    if(!g) return;
+    var id = g.getAttribute('data-id');
+    selected = id;
+    if(mode==='route'){
+      if(!routeStart){ routeStart=id; toast('已选起点「'+byId[id].label+'」，请选择终点'); return; }
+      var res = findRoute(routeStart, id);
+      clearHL(); dim(true);
+      if(res){
+        hlNodes(res.path); hlEdgePair(res.edges);
+        showDetail(byId[id], '<h3>路由追溯</h3><div class="card"><div class="d">'
+          + res.path.map(function(p){return byId[p].label;}).join(' → ')
+          + '\n共 ' + (res.path.length-1) + ' 跳</div></div>');
+        toast('找到路径，共 ' + (res.path.length-1) + ' 跳');
+      }else{
+        hlNodes([routeStart,id]);
+        showDetail(byId[id], '<h3>路由追溯</h3><div class="card"><div class="d">图中不存在从「'
+          + byId[routeStart].label + '」到「' + byId[id].label + '」的有向路径。</div></div>');
+        toast('图中不存在该有向路径');
+      }
+      routeStart=null; mode=null; document.getElementById('btn-route').classList.remove('on');
+      return;
+    }
+    clearHL(); dim(true);
+    hlNodes([id]);
+    edgeEls(id,null).forEach(function(el){ el.classList.add('hl'); });
+    edgeEls(null,id).forEach(function(el){ el.classList.add('hl'); });
+    showDetail(byId[id]);
+  });
+
+  document.getElementById('btn-reach').onclick=function(){
+    if(!selected){ toast('请先点击一个节点'); return; }
+    var up=reach(selected,'up'), down=reach(selected,'down');
+    clearHL(); dim(true);
+    hlNodes([selected].concat(up).concat(down));
+    [].concat(edgeEls(selected,null)).concat(edgeEls(null,selected)).forEach(function(el){
+      el.classList.add('hl'); });
+    var txt='<h3>可达性分析</h3><div class="card"><div class="d">';
+    txt+='<b>上游 '+up.length+' 个</b>：'+(up.map(function(i){return byId[i].label;}).join('、')||'无')+'\n';
+    txt+='<b>下游 '+down.length+' 个</b>：'+(down.map(function(i){return byId[i].label;}).join('、')||'无');
+    txt+='</div><div class="d" style="margin-top:8px;opacity:.8">仅基于图中已绘制的关系，不推断运行时影响。</div></div>';
+    showDetail(byId[selected], txt);
+  };
+  document.getElementById('btn-route').onclick=function(){
+    mode = mode==='route' ? null : 'route'; routeStart=null;
+    this.classList.toggle('on', mode==='route');
+    toast(mode ? '请点击起点节点' : '已退出路由模式');
+  };
+  document.getElementById('btn-clear').onclick=function(){
+    clearHL(); selected=null; routeStart=null; mode=null;
+    document.getElementById('btn-route').classList.remove('on');
+    document.getElementById('q').value='';
+    showDetail(null);
+  };
+
+  /* ---------- 搜索 ---------- */
+  document.getElementById('q').addEventListener('input', function(){
+    var v=this.value.trim().toLowerCase();
+    Array.prototype.forEach.call(svg.querySelectorAll('.found'), function(el){ el.classList.remove('found'); });
+    if(!v){ svg.classList.remove('dim'); return; }
+    var hit=0;
+    DATA.nodes.forEach(function(n){
+      if((n.label||'').toLowerCase().indexOf(v)>=0 || (n.desc||'').toLowerCase().indexOf(v)>=0){
+        var el=nodeEl(n.id); if(el){ el.classList.add('found'); hit++; }
+      }
+    });
+    svg.classList.toggle('dim', hit>0);
+    if(hit>0){ Array.prototype.forEach.call(svg.querySelectorAll('.found'), function(el){ el.classList.add('hl'); }); }
+  });
+
+  /* ---------- 语义视图 ---------- */
+  var vs=document.getElementById('views');
+  if(vs && vs.options.length>1){
+    vs.onchange=function(){
+      var id=this.value;
+      if(!id){ clearHL(); return; }
+      var v=(DATA.views||[]).filter(function(x){return x.id===id;})[0];
+      if(!v) return;
+      clearHL(); dim(true); hlNodes(v.nodes);
+      toast('已切换到视图：'+v.label);
+    };
+  } else if(vs){ vs.style.display='none'; }
+
+  /* ---------- 导出 ---------- */
+  function svgText(){
+    var c = svg.cloneNode(true);
+    c.setAttribute('xmlns','http://www.w3.org/2000/svg');
+    c.removeAttribute('id');
+    c.setAttribute('width', CW); c.setAttribute('height', CH);
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(c);
+  }
+  function download(blob, name){
+    var a=document.createElement('a');
+    a.href=URL.createObjectURL(blob); a.download=name;
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 300);
+  }
+  function raster(w, h, name, pad){
+    var txt=svgText();
+    var img=new Image();
+    var blob=new Blob([txt],{type:'image/svg+xml;charset=utf-8'});
+    var url=URL.createObjectURL(blob);
+    img.onload=function(){
+      var cv=document.createElement('canvas');
+      cv.width=w; cv.height=h;
+      var ctx=cv.getContext('2d');
+      ctx.fillStyle=getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()||'#fff';
+      ctx.fillRect(0,0,w,h);
+      var sc=Math.min((w-pad*2)/CW,(h-pad*2)/CH);
+      var dw=CW*sc, dh=CH*sc;
+      ctx.drawImage(img,(w-dw)/2,(h-dh)/2,dw,dh);
+      cv.toBlob(function(b){ download(b,name); URL.revokeObjectURL(url); });
+    };
+    img.onerror=function(){ URL.revokeObjectURL(url); toast('导出失败：SVG 无法光栅化'); };
+    img.src=url;
+  }
+  document.getElementById('btn-svg').onclick=function(){
+    download(new Blob([svgText()],{type:'image/svg+xml;charset=utf-8'}), 'diagram.svg');
+    toast('已导出 SVG');
+  };
+  document.getElementById('btn-png').onclick=function(){
+    raster(Math.round(CW*2), Math.round(CH*2), 'diagram.png', 0);
+    toast('已导出 PNG（2×）');
+  };
+  document.getElementById('btn-card').onclick=function(){
+    raster(1200, 630, 'share-card.png', 48);
+    toast('已导出 1200×630 分享卡');
+  };
+
+  /* ---------- 快捷键 ---------- */
+  var toastEl=document.getElementById('toast'), toastT=null;
+  function toast(msg){
+    toastEl.textContent=msg; toastEl.classList.add('show');
+    clearTimeout(toastT); toastT=setTimeout(function(){ toastEl.classList.remove('show'); }, 1900);
+  }
+  window.addEventListener('keydown', function(e){
+    if(e.target.tagName==='INPUT'||e.target.tagName==='SELECT'){
+      if(e.key==='Escape'){ e.target.blur(); }
+      return;
+    }
+    if(e.key==='/'){ e.preventDefault(); document.getElementById('q').focus(); }
+    else if(e.key==='r'||e.key==='R'){ document.getElementById('btn-route').click(); }
+    else if(e.key==='f'||e.key==='F'){ document.getElementById('btn-reach').click(); }
+    else if(e.key==='Escape'){ document.getElementById('btn-clear').click(); }
+    else if(e.key==='+'||e.key==='='){ document.getElementById('zi').click(); }
+    else if(e.key==='-'||e.key==='_'){ document.getElementById('zo').click(); }
+    else if(e.key==='0'){ fit(); }
+  });
+})();
+</script>
+</body>
+</html>
