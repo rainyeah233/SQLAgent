@@ -23,12 +23,32 @@ import sys  # 改模块搜索路径
 from pathlib import Path  # 处理路径
 
 import pymysql  # 同步 MySQL 驱动，这个脚本是离线批处理，不需要异步
+from pydantic_settings import BaseSettings, SettingsConfigDict  # 只读 MySQL 配置用
 
 # 脚本在 scripts/ 下运行，要把 backend 根目录加进 sys.path 才能 import app
 BACKEND_DIR = Path(__file__).resolve().parent.parent  # 当前文件的上一层就是 backend/
 sys.path.insert(0, str(BACKEND_DIR))  # 加到搜索路径最前面
 
-from app.config import get_settings  # 读配置（连接信息在 backend/.env）
+
+class MySQLSettings(BaseSettings):
+    """只认 MySQL 连接信息的轻量配置。
+
+    故意不用 app.config.Settings：那个类要求 .env 里 LLM、Embedding 等字段全部齐全，
+    但本脚本只管造 MySQL 演示数据，不该因为没配大模型就报错。
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=BACKEND_DIR / ".env",  # .env 路径
+        env_file_encoding="utf-8",
+        extra="ignore",  # 忽略 .env 里其余无关的键
+    )
+    mysql_host: str
+    mysql_port: int = 3306
+    mysql_database: str
+    mysql_user: str
+    mysql_password: str
+
+
 from training_corpus import get_ddls  # 8 条建表语句，与向量库训练数据同源
 
 # 固定随机种子，保证每次生成的数据可复现（换机器重跑得到同样的数据）
@@ -47,9 +67,34 @@ TABLE_ORDER = [
 ]
 
 
-def connect():
-    """按 .env 里的配置连接 MySQL（utf8mb4，保证中文正常）。"""
-    settings = get_settings()  # 读 backend/.env
+def ensure_database(settings: MySQLSettings) -> None:
+    """确保目标库存在。
+
+    新环境往往只有 MySQL 服务、还没建过 sqlagent 库，直接连库会报 Unknown database，
+    所以先连服务器把库建出来（IF NOT EXISTS，重复执行不会动已有库）。
+    """
+    server_conn = pymysql.connect(
+        host=settings.mysql_host,
+        port=settings.mysql_port,
+        user=settings.mysql_user,
+        password=settings.mysql_password,
+        charset="utf8mb4",
+        autocommit=True,  # CREATE DATABASE 需要自动提交才生效
+        connect_timeout=10,
+    )
+    try:
+        with server_conn.cursor() as cur:
+            cur.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{settings.mysql_database}` "
+                "DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci"
+            )
+        print(f"数据库已就绪: {settings.mysql_database}")
+    finally:
+        server_conn.close()
+
+
+def connect(settings: MySQLSettings):
+    """连上目标库（utf8mb4，保证中文正常）。"""
     return pymysql.connect(
         host=settings.mysql_host,
         port=settings.mysql_port,
@@ -324,18 +369,14 @@ def insert_batch(cursor, sql: str, rows: list[tuple], batch_size: int = 2000) ->
         cursor.executemany(sql, rows[start:start + batch_size])
 
 
-def main() -> None:
-    """建表、灌数据、打印各表行数核对。"""
-    parser = argparse.ArgumentParser(description="初始化演示用 MySQL 业务库")
-    parser.add_argument(
-        "--yes",
-        action="store_true",
-        help="跳过交互确认（会清空这 8 张同名表）",
-    )
-    args = parser.parse_args()
+def main(assume_yes: bool = False) -> None:
+    """建库、建表、灌数据、打印各表行数核对。
 
-    settings = get_settings()  # 读 backend/.env
-    if not args.yes:
+    assume_yes=True 时跳过交互确认（bootstrap.py 串联调用时用）。
+    参数解析放在 __main__ 块里，这样被当模块导入时不会去读别人的命令行。
+    """
+    settings = MySQLSettings()  # 只读 .env 里的 MySQL 配置
+    if not assume_yes:
         print(f"即将连接: {settings.mysql_host}:{settings.mysql_port}/{settings.mysql_database}")
         print("⚠️  下面 8 张同名表会被 DROP 重建，表里已有的数据会全部丢失：")
         for table in TABLE_ORDER:
@@ -344,7 +385,8 @@ def main() -> None:
             print("已取消，未做任何改动。")
             return
 
-    conn = connect()  # 连库
+    ensure_database(settings)  # 库不存在就先建出来
+    conn = connect(settings)  # 连库
     cur = conn.cursor()
 
     print(f"连接成功: {settings.mysql_host}/{settings.mysql_database}")
@@ -434,4 +476,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="初始化演示用 MySQL 业务库")
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="跳过交互确认（会清空这 8 张同名表）",
+    )
+    args = parser.parse_args()
+    main(assume_yes=args.yes)

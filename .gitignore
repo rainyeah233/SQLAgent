@@ -29,6 +29,9 @@ logs/
 *.log
 runtime/
 
+# ===== Milvus 数据卷（本地起服务时生成，不进 git）=====
+milvus-deployment/volumes/
+
 # ===== 编辑器 / 系统 =====
 .vscode/
 .workbuddy/

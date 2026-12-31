@@ -40,10 +40,10 @@ SQLAgent/
 │   │   ├── vector/            # Embedding 客户端、向量存储（Chroma / Milvus 双实现）
 │   │   ├── agent/             # Prompt、工具、LangGraph 状态图
 │   │   └── services/          # 业务服务层
-│   ├── scripts/               # 一次性准备脚本（建 MySQL 演示数据 / 建向量库 / 灌训练数据）
+│   ├── scripts/               # 数据准备脚本：bootstrap.py 一键复现，其余为各步骤单独跑
 │   ├── data/
 │   │   ├── training/          # 训练数据基线：docs.json（13 段）+ ddl.json（8 条）+ sql.json（15 条）
-│   │   └── chroma/            # Chroma 本地持久化目录（后端为 chroma 时自动生成）
+│   │   └── chroma/            # Chroma 本地持久化目录（后端为 chroma 时自动生成，不进 git）
 │   ├── tests/                 # 测试
 │   ├── .env.example
 │   └── requirements.txt
@@ -59,6 +59,8 @@ SQLAgent/
     ├── package.json
     ├── vite.config.ts         # 5173 端口 + /api、/health 代理到后端
     └── tsconfig.json
+├── milvus-deployment/         # Milvus 本地部署（Docker Compose），只有用 milvus 后端才需要
+└── README.md
 ```
 
 ## 快速开始
@@ -97,18 +99,34 @@ cp .env.example .env
 
 ### 4. 准备数据
 
-系统有两份数据，来源不同、用途不同，都要准备好才能正常问数。
-
-#### 4.1 MySQL 业务库（Agent 真正查询的库）
-
-应用对这个库**只读，不建表、不写数据**。8 张演示表由一次性脚本生成：
+一条命令跑完：
 
 ```bash
 cd backend
-python scripts/init_demo_data.py
+python scripts/bootstrap.py --yes
 ```
 
-脚本连 `.env` 里的 MySQL（`MYSQL_*`），按外键逆序删掉同名表、按 `scripts/training_corpus.py` 里的建表语句重建，再灌入固定随机种子（20241221）生成的模拟数据，最后打印各表行数核对：
+它依次做四件事，任何一步失败就停下报错：
+
+1. **MySQL 业务库**：建库（不存在就建）+ 建 8 张表 + 灌固定种子生成的模拟数据
+2. **训练数据基线**：从 `scripts/training_corpus.py` 导出 `data/training/{docs,ddl,sql}.json`
+3. **向量库结构**：Milvus 后端先建库建集合；Chroma 后端集合自动创建，不用管
+4. **训练数据入库 + 验收**：把三个 JSON 灌进向量库，再跑一遍验收脚本
+
+各步骤对应的脚本，可以单独跑：
+
+| 脚本 | 作用 | 什么时候跑 |
+|---|---|---|
+| `scripts/bootstrap.py` | 把下面这些串起来 | 新环境一键复现 |
+| `scripts/init_demo_data.py` | 建 MySQL 库表 + 灌 8 张演示表 | bootstrap 第 1 步；换机器重装时 |
+| `scripts/export_training_data.py` | 语料模块 → `data/training/*.json` | 改了 `training_corpus.py` 之后 |
+| `scripts/init_db.py` | 建 Milvus 库与三个集合 | 用 Milvus 后端时（Chroma 不需要） |
+| `scripts/seed_training.py` | `data/training/*.json` → 向量库（幂等） | bootstrap 第 4 步 |
+| `scripts/verify_vector.py` | 向量库验收：条数 / 检索 / 幂等 / 增删闭环 | bootstrap 最后一步 |
+
+MySQL 那步会 DROP 掉 8 张同名表重建，库里若有别的同名表数据会丢；不加 `--yes` 会先问一句。
+
+MySQL 灌完的 8 张表：
 
 | 表 | 行数 |
 |---|---|
@@ -121,27 +139,11 @@ python scripts/init_demo_data.py
 | `dim_clothing_calendar` | 366 |
 | `fact_sales_clothing` | 20,000 |
 
-⚠️ 脚本会 DROP 这 8 张同名表重建，库里若有其它同名表的数据会丢失；加 `--yes` 可跳过交互确认（重建演示库时用）：
+用 Milvus 后端的话，先把服务起起来（Chroma 不需要）：
 
 ```bash
-python scripts/init_demo_data.py --yes
-```
-
-#### 4.2 向量库（RAG 训练数据）
-
-Agent 检索业务知识和历史 SQL 靠它。训练数据基线在 `backend/data/training/*.json`（13 段业务文档 + 8 条建表语句 + 15 条「问题 + SQL」），灌进向量库：
-
-```bash
-cd backend
-python scripts/seed_training.py
-```
-
-脚本按内容哈希做幂等写入，重复跑不会产生重复数据，每次打印各集合条数。
-
-如果用 Milvus，先建库建集合（Chroma 不需要，集合自动创建）：
-
-```bash
-python scripts/init_db.py
+cd milvus-deployment
+./start.sh        # Docker 起 Milvus，等 http://localhost:9091/healthz 返回 ok
 ```
 
 ### 5. 启动后端
@@ -189,6 +191,57 @@ npm run lint      # ESLint 检查
 |---|---|---|
 | `VITE_API_BASE_URL` | `http://127.0.0.1:8001` | 开发代理指向的后端地址 |
 | `VITE_USE_MOCK` | 未设置 | 设为 `true` 时生产构建也保留模拟查询代码 |
+
+## 从零复现
+
+克隆仓库后按这份清单走一遍，就能得到一个和当前环境完全一致的可运行实例。所有随机性都固定住了 —— 同样的随机种子、同一份训练数据、同一套表结构，两台机器跑出来的数据逐行一致。
+
+### 一次性准备（4 步）
+
+| # | 步骤 | 命令 |
+|---|---|---|
+| 1 | 装后端依赖 | `cd backend && pip install -r requirements.txt` |
+| 2 | 配环境变量 | `cp backend/.env.example backend/.env`，填 LLM / Embedding / MySQL / 向量库 |
+| 3 | 准备数据 | `cd backend && python scripts/bootstrap.py --yes` |
+| 4 | 装前端依赖 | `cd frontend && npm install` |
+
+用 Milvus 后端的话，第 3 步之前先把服务起起来（Chroma 后端不用）：
+
+```bash
+cd milvus-deployment && ./start.sh
+```
+
+### 每天启动
+
+```bash
+# 终端 1：后端
+cd backend && uvicorn app.main:app --reload --port 8001
+
+# 终端 2：前端
+cd frontend && npm run dev
+```
+
+浏览器打开 `http://127.0.0.1:5173`。
+
+### 怎么确认复现成功
+
+| 检查项 | 命令 | 期望 |
+|---|---|---|
+| 后端存活 | `curl http://127.0.0.1:8001/health` | 200 |
+| 向量库数据 | `cd backend && python scripts/verify_vector.py` | `13/13 通过` |
+| MySQL 业务库 | `cd backend && python scripts/init_demo_data.py --yes` | 打印 8 张表行数，与上面那张表一致 |
+| 前端页面 | 浏览器打开 `http://127.0.0.1:5173` | 对话页能提问、能出图表 |
+
+### 数据从哪来
+
+| 数据 | 存在哪 | 谁生成 | 怎么进到目标里 |
+|---|---|---|---|
+| MySQL 8 张演示表 | MySQL 库 `sqlagent` | `scripts/init_demo_data.py`，随机种子固定 20241221 | 脚本直接建表灌数 |
+| 训练语料（源码） | `backend/scripts/training_corpus.py` | 人工维护：13 段业务文档 + 8 条建表语句 + 15 条「问题 + SQL」 | `scripts/export_training_data.py` 导出成 JSON |
+| 训练数据基线 | `backend/data/training/*.json` | 从语料模块导出，**已进 git** | 仓库里就有，不用生成 |
+| 向量库数据 | Chroma 目录 `backend/data/chroma/` 或 Milvus 三个集合 | `scripts/seed_training.py` | 从 JSON 灌进去，按内容哈希去重，重复跑不产生重复数据 |
+
+一句话：**业务库的数据由脚本生成，向量库的数据由 JSON 灌进去，而 JSON 是进 git 的** —— 所以换机器只要重跑一遍 `bootstrap.py`，就回到同一个状态。
 
 ## 前端页面
 
